@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import re
 from html import escape
@@ -7,10 +8,11 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType, ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.types import (
     CallbackQuery,
+    ErrorEvent,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -19,9 +21,11 @@ from aiogram.types import (
 )
 
 import config
+from bot_security import IntakeLimit, reply_signature, start_polling
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+logging.getLogger("aiogram.event").setLevel(logging.CRITICAL)
 
 # Инициализация бота с поддержкой aiogram 3.7+
 bot = Bot(
@@ -29,6 +33,7 @@ bot = Bot(
     default=DefaultBotProperties(parse_mode=ParseMode.HTML)
 )
 dp = Dispatcher()
+intake_limit = IntakeLimit()
 ADMIN_MESSAGE_TITLE = "📩 НОВОЕ СООБЩЕНИЕ В БОТЕ @traveladvokat_bot!"
 
 BASE_DIR = Path(__file__).parent
@@ -96,10 +101,11 @@ def get_single_guide_keyboard(guide_key: str) -> InlineKeyboardMarkup:
     """Две кнопки для конкретного гайда: Купить и Подробная информация"""
     guide = config.GUIDES_DATA[guide_key]
     keyboard = [
-        [InlineKeyboardButton(text="💳 Купить гайд", url=guide["buy_url"])],
         [InlineKeyboardButton(text="ℹ️ Подробная информация о гайде", url=guide["info_url"])],
         [InlineKeyboardButton(text="⬅️ Назад к гайдам", callback_data="menu_guides")],
     ]
+    if guide["buy_url"]:
+        keyboard.insert(0, [InlineKeyboardButton(text="💳 Купить гайд", url=guide["buy_url"])])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
@@ -127,7 +133,7 @@ WELCOME_TEXT = (
 )
 
 
-@dp.message(CommandStart())
+@dp.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(message: Message):
     """Стартовое сообщение бота (с фото при наличии welcome.jpg)"""
     photo_path = BASE_DIR / "welcome.jpg"
@@ -146,7 +152,7 @@ async def cmd_start(message: Message):
         )
 
 
-@dp.callback_query(F.data == "back_to_main")
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "back_to_main")
 async def callback_back_to_main(callback: CallbackQuery):
     """Возврат в главное меню"""
     try:
@@ -154,7 +160,7 @@ async def callback_back_to_main(callback: CallbackQuery):
             text=WELCOME_TEXT,
             reply_markup=get_main_menu_keyboard(),
         )
-    except Exception:
+    except TelegramBadRequest:
         await callback.message.answer(
             text=WELCOME_TEXT,
             reply_markup=get_main_menu_keyboard(),
@@ -164,7 +170,7 @@ async def callback_back_to_main(callback: CallbackQuery):
 
 # ===================== РАЗДЕЛ: ЗАПИСЬ НА КОНСУЛЬТАЦИЮ =====================
 
-@dp.callback_query(F.data == "menu_consultation")
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "menu_consultation")
 async def show_consultation(callback: CallbackQuery):
     text = (
         "<b>⚖️ Юридическая консультация Олеси Аблёзговой</b>\n\n"
@@ -201,7 +207,7 @@ async def show_consultation(callback: CallbackQuery):
 
 # ===================== РАЗДЕЛ: БЕСПЛАТНЫЕ МАТЕРИАЛЫ =====================
 
-@dp.callback_query(F.data == "menu_free_materials")
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "menu_free_materials")
 async def show_free_materials(callback: CallbackQuery):
     text = (
         "<b>🎁 База знаний и бесплатные материалы</b>\n\n"
@@ -215,7 +221,7 @@ async def show_free_materials(callback: CallbackQuery):
 
 # ===================== РАЗДЕЛ: ПОЛЕЗНЫЕ ГАЙДЫ =====================
 
-@dp.callback_query(F.data == "menu_guides")
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "menu_guides")
 async def show_guides_catalog(callback: CallbackQuery):
     text = (
         "<b>📖 Каталог практических гайдов и инструкций</b>\n\n"
@@ -227,7 +233,7 @@ async def show_guides_catalog(callback: CallbackQuery):
     await callback.answer()
 
 
-@dp.callback_query(F.data.startswith("guide_"))
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data.startswith("guide_"))
 async def show_single_guide(callback: CallbackQuery):
     guide_key = callback.data.replace("guide_", "")
     guide = config.GUIDES_DATA.get(guide_key)
@@ -245,7 +251,7 @@ async def show_single_guide(callback: CallbackQuery):
 
 # ===================== РАЗДЕЛ: ОБО МНЕ =====================
 
-@dp.callback_query(F.data == "menu_about")
+@dp.callback_query(F.message.chat.type == ChatType.PRIVATE, F.data == "menu_about")
 async def show_about(callback: CallbackQuery):
     text = (
         "<b>👩‍💼 Об авторе: Олеся Аблёзгова</b>\n\n"
@@ -275,13 +281,20 @@ async def write_to_admin(callback: CallbackQuery):
 @dp.message(F.chat.type == ChatType.PRIVATE, F.from_user.id == config.ADMIN_ID, F.reply_to_message)
 async def process_admin_reply(message: Message):
     original = message.reply_to_message
-    original_text = original.text or original.caption or ""
-    match = re.fullmatch(r"#user_([1-9][0-9]*)", original_text.rstrip().rsplit("\n", 1)[-1])
+    original_text = original.text or ""
+    match = re.fullmatch(
+        r"#user_([1-9][0-9]{0,15}) ([0-9a-f]{64})",
+        original_text.rstrip().rsplit("\n", 1)[-1],
+    )
     if (
         not original.from_user
         or original.from_user.id != bot.id
         or not original_text.startswith(ADMIN_MESSAGE_TITLE + "\n")
+        or original.chat.id != config.ADMIN_ID
         or not match
+        or not hmac.compare_digest(
+            match[2], reply_signature(config.BOT_TOKEN, config.ADMIN_ID, int(match[1]))
+        )
     ):
         await message.answer("Чтобы ответить пользователю, нажмите «Ответить» на уведомлении «НОВОЕ СООБЩЕНИЕ».")
         return
@@ -289,8 +302,8 @@ async def process_admin_reply(message: Message):
     target_user_id = int(match.group(1))
     try:
         await message.copy_to(chat_id=target_user_id)
-    except TelegramAPIError:
-        logger.exception("Ошибка при доставке ответа пользователю %s", target_user_id)
+    except TelegramAPIError as error:
+        logger.warning("Ошибка доставки ответа: %s", type(error).__name__)
         await message.answer(
             "❌ Ответ не доставлен. Проверьте, что пользователь может получать сообщения бота, "
             "или повторите отправку в другом формате."
@@ -303,12 +316,12 @@ async def process_admin_reply(message: Message):
 @dp.message(F.chat.type == ChatType.PRIVATE, F.from_user)
 async def handle_any_user_message(message: Message):
     """Доставляет входящие сообщения администратору и подтверждает успешную отправку."""
-    if not config.ADMIN_ID:
-        logger.warning("ADMIN_ID не настроен")
-        await message.answer("❌ Сообщение не доставлено. Попробуйте позже.")
-        return
-
     user = message.from_user
+    if user.id == config.ADMIN_ID:
+        await message.answer("Для ответа пользователю ответьте на уведомление о его обращении.")
+        return
+    if not intake_limit.allow(user.id):
+        return
     user_name = escape(user.full_name)
     user_info = f"@{escape(user.username)}" if user.username else "без username"
     admin_header = (
@@ -316,7 +329,7 @@ async def handle_any_user_message(message: Message):
         f"👤 <b>От:</b> {user_name} ({user_info})\n"
         f"🆔 <b>ID:</b> <code>{user.id}</code>\n\n"
         "Чтобы ответить пользователю, нажмите «Ответить» на этом уведомлении.\n"
-        f"#user_{user.id}"
+        f"#user_{user.id} {reply_signature(config.BOT_TOKEN, config.ADMIN_ID, user.id)}"
     )
     try:
         copied = await message.copy_to(chat_id=config.ADMIN_ID)
@@ -325,8 +338,8 @@ async def handle_any_user_message(message: Message):
             text=admin_header,
             reply_parameters=ReplyParameters(message_id=copied.message_id),
         )
-    except TelegramAPIError:
-        logger.exception("Не удалось доставить сообщение администратору")
+    except TelegramAPIError as error:
+        logger.warning("Ошибка доставки обращения: %s", type(error).__name__)
         await message.answer("❌ Сообщение не доставлено полностью. Попробуйте отправить его ещё раз.")
         return
 
@@ -339,10 +352,15 @@ async def handle_any_user_message(message: Message):
 
 # ===================== ЗАПУСК БОТА =====================
 
+@dp.errors()
+async def log_update_error(event: ErrorEvent) -> bool:
+    logger.error("Ошибка обработки обновления: %s", type(event.exception).__name__)
+    return True
+
+
 async def main():
     logger.info("Запуск бота «Помощник Адвоката туриста»...")
-    await bot.delete_webhook()
-    await dp.start_polling(bot)
+    await start_polling(bot, dp, "traveladvokat_bot", logger)
 
 
 if __name__ == "__main__":

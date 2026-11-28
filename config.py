@@ -1,14 +1,18 @@
 import os
+from urllib.parse import urlsplit
+
 from dotenv import load_dotenv
+
+from bot_security import required_admin_id, required_bot_token
 
 load_dotenv()
 
 # ===================== ОСНОВНЫЕ НАСТРОЙКИ =====================
 # Токен вашего бота из @BotFather
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_TELEGRAM_BOT_TOKEN")
+BOT_TOKEN = required_bot_token()
 
-# Ваш числовой Telegram ID для уведомлений (узнать в @userinfobot)
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+# Числовой Telegram ID администратора из окружения
+ADMIN_ID = required_admin_id()
 
 # Ваш личный никнейм в Telegram для связи (без @)
 LAWYER_USERNAME = os.getenv("LAWYER_USERNAME", "").strip().removeprefix("@") or "lesja64"
@@ -17,6 +21,22 @@ LAWYER_USERNAME = os.getenv("LAWYER_USERNAME", "").strip().removeprefix("@") or 
 CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/travel_advokat")
 REVIEWS_URL = os.getenv("REVIEWS_URL", "https://t.me/travel_advokat")
 COMPANY_SITE_URL = os.getenv("COMPANY_SITE_URL", "https://zakon.ru/olesya64")  # Ссылка на сайт агентства [RE]Акция
+
+def guide_payment_url(variable: str) -> str | None:
+    """Показывать покупку только для конкретной платёжной страницы Tribute."""
+    url = os.getenv(variable, "").strip()
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme == "https"
+            and parsed.netloc.lower() in {"tribute.tg", "web.tribute.tg"}
+            and parsed.path.strip("/")
+        ):
+            return url
+    except ValueError:
+        pass
+    return None
+
 
 # ===================== ССЫЛКИ НА БЕСПЛАТНЫЕ МАТЕРИАЛЫ =====================
 # Ссылки на закрепленные посты в Telegram-канале @travel_advokat
@@ -46,7 +66,7 @@ GUIDES_DATA = {
             "• Список убытков к возмещению (отели, такси, питание);\n"
             "• Готовый шаблон досудебной претензии к авиакомпании."
         ),
-        "buy_url": os.getenv("BUY_URL_FLIGHT_DELAY", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_FLIGHT_DELAY"),
         "info_url": os.getenv("INFO_URL_FLIGHT_DELAY", "https://zakon.ru/olesya64"),
     },
     "flight_cancel_kover": {
@@ -61,7 +81,7 @@ GUIDES_DATA = {
             "• Что делать со стыковочными рейсами разных авиакомпаний;\n"
             "• Шаблон заявления на полный возврат и досудебной претензии."
         ),
-        "buy_url": os.getenv("BUY_URL_FLIGHT_CANCEL", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_FLIGHT_CANCEL"),
         "info_url": os.getenv("INFO_URL_FLIGHT_CANCEL", "https://zakon.ru/olesya64"),
     },
     "tour_cancel_kover": {
@@ -76,7 +96,7 @@ GUIDES_DATA = {
             "• Алгоритм возврата денег в досудебном порядке;\n"
             "• Шаблон претензии к туроператору с правовым обоснованием."
         ),
-        "buy_url": os.getenv("BUY_URL_TOUR_CANCEL", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_TOUR_CANCEL"),
         "info_url": os.getenv("INFO_URL_TOUR_CANCEL", "https://zakon.ru/olesya64"),
     },
     "tour_delay_kover": {
@@ -91,7 +111,7 @@ GUIDES_DATA = {
             "• Взыскание неустойки по Закону о защите прав потребителей;\n"
             "• Образец претензии туроператору за сокращение срока отдыха."
         ),
-        "buy_url": os.getenv("BUY_URL_TOUR_DELAY", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_TOUR_DELAY"),
         "info_url": os.getenv("INFO_URL_TOUR_DELAY", "https://zakon.ru/olesya64"),
     },
     "thailand_guide": {
@@ -106,7 +126,7 @@ GUIDES_DATA = {
             "• Ввоз лекарств, вейпов, дронов и таможенные ограничения;\n"
             "• Действия при ДТП и контакты проверенных русскоязычных юристов."
         ),
-        "buy_url": os.getenv("BUY_URL_THAILAND", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_THAILAND"),
         "info_url": os.getenv("INFO_URL_THAILAND", "https://zakon.ru/olesya64"),
     },
     "locations_guide": {
@@ -120,7 +140,7 @@ GUIDES_DATA = {
             "• Лайфхаки по депозитам в beach club и времени посещения;\n"
             "• Советы, как сэкономить на трансфере и билетах."
         ),
-        "buy_url": os.getenv("BUY_URL_LOCATIONS", "https://tribute.tg/"),
+        "buy_url": guide_payment_url("BUY_URL_LOCATIONS"),
         "info_url": os.getenv("INFO_URL_LOCATIONS", "https://zakon.ru/olesya64"),
     },
 }
