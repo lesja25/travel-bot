@@ -1,10 +1,13 @@
 import asyncio
 import logging
+import re
+from html import escape
 from pathlib import Path
 
-from aiogram import Bot, Dispatcher, F, types
+from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
+from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -12,6 +15,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    ReplyParameters,
 )
 
 import config
@@ -25,6 +29,7 @@ bot = Bot(
     default=DefaultBotProperties(parse_mode=ParseMode.HTML)
 )
 dp = Dispatcher()
+ADMIN_MESSAGE_TITLE = "📩 НОВОЕ СООБЩЕНИЕ В БОТЕ @traveladvokat_bot!"
 
 BASE_DIR = Path(__file__).parent
 
@@ -49,6 +54,7 @@ def get_main_menu_keyboard() -> InlineKeyboardMarkup:
 def get_consultation_keyboard() -> InlineKeyboardMarkup:
     """Клавиатура экрана консультаций с фильтром"""
     keyboard = [
+        [InlineKeyboardButton(text="✍️ Написать здесь", callback_data="write_to_admin")],
         [InlineKeyboardButton(text="💬 Написать юристу (перейти в диалог)", url=f"https://t.me/{config.LAWYER_USERNAME}")],
         [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="back_to_main")],
     ]
@@ -184,7 +190,7 @@ async def show_consultation(callback: CallbackQuery):
         "проводятся только на платной основе (все базовые памятки и статьи доступны бесплатно "
         "в канале @travel_advokat).</i>\n\n"
         "<b>Если указанная стоимость и формат вас устраивают:</b>\n"
-        "Нажмите кнопку ниже и отправьте мне сообщение с краткой информацией:\n"
+        "Напишите здесь или в личном чате. Кратко опишите ситуацию:\n"
         "1. Что произошло (даты, авиакомпания или туроператор, суть проблемы);\n"
         "2. Какие документы уже есть на руках (билеты, отказ в возврате, чеки расходов).\n\n"
         "Жду ваше сообщение! 👇"
@@ -254,11 +260,88 @@ async def show_about(callback: CallbackQuery):
     await callback.answer()
 
 
+@dp.callback_query(F.data == "write_to_admin", F.message.chat.type == ChatType.PRIVATE)
+async def write_to_admin(callback: CallbackQuery):
+    await callback.message.edit_text(
+        "💬 Кратко опишите вашу ситуацию прямо в этом чате. "
+        "При необходимости прикрепите фото, документ или голосовое сообщение.",
+        reply_markup=get_consultation_keyboard(),
+    )
+    await callback.answer()
+
+
+# ===================== ПЕРЕПИСКА С АДМИНИСТРАТОРОМ =====================
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.from_user.id == config.ADMIN_ID, F.reply_to_message)
+async def process_admin_reply(message: Message):
+    original = message.reply_to_message
+    original_text = original.text or original.caption or ""
+    match = re.fullmatch(r"#user_([1-9][0-9]*)", original_text.rstrip().rsplit("\n", 1)[-1])
+    if (
+        not original.from_user
+        or original.from_user.id != bot.id
+        or not original_text.startswith(ADMIN_MESSAGE_TITLE + "\n")
+        or not match
+    ):
+        await message.answer("Чтобы ответить пользователю, нажмите «Ответить» на уведомлении «НОВОЕ СООБЩЕНИЕ».")
+        return
+
+    target_user_id = int(match.group(1))
+    try:
+        await message.copy_to(chat_id=target_user_id)
+    except TelegramAPIError:
+        logger.exception("Ошибка при доставке ответа пользователю %s", target_user_id)
+        await message.answer(
+            "❌ Ответ не доставлен. Проверьте, что пользователь может получать сообщения бота, "
+            "или повторите отправку в другом формате."
+        )
+        return
+
+    await message.reply("✅ Ответ доставлен пользователю в чат бота.")
+
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.from_user)
+async def handle_any_user_message(message: Message):
+    """Доставляет входящие сообщения администратору и подтверждает успешную отправку."""
+    if not config.ADMIN_ID:
+        logger.warning("ADMIN_ID не настроен")
+        await message.answer("❌ Сообщение не доставлено. Попробуйте позже.")
+        return
+
+    user = message.from_user
+    user_name = escape(user.full_name)
+    user_info = f"@{escape(user.username)}" if user.username else "без username"
+    admin_header = (
+        f"<b>{ADMIN_MESSAGE_TITLE}</b>\n\n"
+        f"👤 <b>От:</b> {user_name} ({user_info})\n"
+        f"🆔 <b>ID:</b> <code>{user.id}</code>\n\n"
+        "Чтобы ответить пользователю, нажмите «Ответить» на этом уведомлении.\n"
+        f"#user_{user.id}"
+    )
+    try:
+        copied = await message.copy_to(chat_id=config.ADMIN_ID)
+        await bot.send_message(
+            chat_id=config.ADMIN_ID,
+            text=admin_header,
+            reply_parameters=ReplyParameters(message_id=copied.message_id),
+        )
+    except TelegramAPIError:
+        logger.exception("Не удалось доставить сообщение администратору")
+        await message.answer("❌ Сообщение не доставлено полностью. Попробуйте отправить его ещё раз.")
+        return
+
+    await message.answer(
+        "✅ <b>Спасибо! Ваше сообщение передано Олесе.</b>\n\n"
+        "Она ответит вам прямо в этом чате в ближайшее рабочее время.",
+        reply_markup=get_main_menu_keyboard(),
+    )
+
+
 # ===================== ЗАПУСК БОТА =====================
 
 async def main():
     logger.info("Запуск бота «Помощник Адвоката туриста»...")
-    await bot.delete_webhook(drop_pending_updates=True)
+    await bot.delete_webhook()
     await dp.start_polling(bot)
 
 
