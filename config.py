@@ -11,7 +11,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_TELEGRAM_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
 # Ваш личный никнейм в Telegram для связи (без @)
-LAWYER_USERNAME = os.getenv("LAWYER_USERNAME", "travel_advokat")
+LAWYER_USERNAME = os.getenv("LAWYER_USERNAME", "").strip().removeprefix("@") or "lesja64"
 
 # Ссылки на канал и сайт компании
 CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/travel_advokat")
